@@ -1,0 +1,61 @@
+name: cuestionarios
+
+# The API runs on the host network so it can reach Ollama, which listens only on
+# 127.0.0.1:11434. It binds to loopback as well (HTTP_ADDR), so nothing is exposed
+# beyond this machine; the public URL goes through the HTTPS tunnel.
+services:
+  api:
+    build: .
+    image: cuestionarios-api
+    restart: unless-stopped
+    mem_limit: 256m
+    network_mode: host
+    environment:
+      HTTP_ADDR: 127.0.0.1:${APP_PORT:-3022}
+      DATABASE_URL: postgres://cuestionarios:${DB_PASSWORD:-cuestionarios}@127.0.0.1:${DB_PORT:-55433}/cuestionarios?sslmode=disable
+      REDIS_URL: redis://127.0.0.1:${REDIS_PORT:-56380}/0
+      RATE_LIMIT_PER_HOUR: ${RATE_LIMIT_PER_HOUR:-5}
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      OLLAMA_URL: ${OLLAMA_URL:-http://127.0.0.1:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.6:27b}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-opus-5-5}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-300s}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      POSTGRES_DB: cuestionarios
+      POSTGRES_USER: cuestionarios
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-cuestionarios}
+    ports:
+      - "127.0.0.1:${DB_PORT:-55433}:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cuestionarios -d cuestionarios"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    mem_limit: 64m
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-56380}:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  db_data:
