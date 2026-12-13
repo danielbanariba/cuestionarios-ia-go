@@ -1,0 +1,555 @@
+openapi: 3.1.0
+info:
+  title: cuestionarios-ia-go API
+  version: 1.0.0
+  description: |
+    Lessons are stored in PostgreSQL; an LLM generates multiple-choice quizzes from a
+    lesson; learners take the quiz and get scored with explanations.
+
+    Quiz generation is asynchronous: `POST /lessons/{id}/quizzes` returns `202` with a
+    quiz in status `pending`. Poll `GET /quizzes/{id}` until the status is `ready` or
+    `failed`.
+
+    All error `message` strings are in Spanish. Timestamps are RFC 3339 in UTC. Any
+    endpoint that touches the database can also answer `500` with code `internal`.
+servers:
+  - url: /api/v1
+    description: Same origin as the web app
+tags:
+  - name: health
+  - name: lessons
+  - name: quizzes
+  - name: attempts
+paths:
+  /health:
+    get:
+      tags: [health]
+      operationId: getHealth
+      summary: Liveness and the name of the configured LLM
+      responses:
+        "200":
+          description: The service is up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /openapi.yaml:
+    get:
+      tags: [health]
+      operationId: getOpenAPI
+      summary: This OpenAPI document
+      responses:
+        "200":
+          description: The OpenAPI 3.1 document in YAML.
+          content:
+            application/yaml:
+              schema:
+                type: string
+  /lessons:
+    get:
+      tags: [lessons]
+      operationId: listLessons
+      summary: List lessons, newest first
+      parameters:
+        - name: limit
+          in: query
+          description: Page size.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          description: Number of lessons to skip.
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: A page of lesson summaries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LessonList"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [lessons]
+      operationId: createLesson
+      summary: Create a lesson
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LessonCreate"
+      responses:
+        "201":
+          description: The lesson was created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Lesson"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /lessons/{id}:
+    parameters:
+      - $ref: "#/components/parameters/LessonId"
+    get:
+      tags: [lessons]
+      operationId: getLesson
+      summary: Get a lesson
+      responses:
+        "200":
+          description: The lesson.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Lesson"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: The id is not a valid UUID.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /lessons/{id}/quizzes:
+    parameters:
+      - $ref: "#/components/parameters/LessonId"
+    get:
+      tags: [quizzes]
+      operationId: listQuizzesByLesson
+      summary: List the quizzes of a lesson, newest first
+      description: A malformed id is reported as 404, like an unknown lesson.
+      responses:
+        "200":
+          description: Quiz summaries of the lesson.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuizList"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      tags: [quizzes]
+      operationId: requestQuiz
+      summary: Request the generation of a quiz
+      description: |
+        Checks the per-client rate limit (the `CF-Connecting-IP` header when it holds an
+        IP address, otherwise the connection's client IP), stores a quiz in status
+        `pending` and returns immediately. The quiz is generated in the background; poll
+        `GET /quizzes/{id}`. A malformed lesson id is reported as 404.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QuizCreate"
+      responses:
+        "202":
+          description: The quiz was accepted and is being generated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Quiz"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /quizzes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/QuizId"
+    get:
+      tags: [quizzes]
+      operationId: getQuiz
+      summary: Get a quiz (poll this while it is pending)
+      description: |
+        Questions never include `correct_index` or `explanation`; those are only returned
+        in the results of an attempt. A malformed id is reported as 404.
+      responses:
+        "200":
+          description: The quiz.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Quiz"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /quizzes/{id}/attempts:
+    parameters:
+      - $ref: "#/components/parameters/QuizId"
+    post:
+      tags: [attempts]
+      operationId: submitAttempt
+      summary: Submit answers for a ready quiz and get the graded result
+      description: |
+        Every question of the quiz must be answered exactly once. Only quizzes in status
+        `ready` accept attempts. A malformed id is reported as 404.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AttemptCreate"
+      responses:
+        "201":
+          description: The graded attempt.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Attempt"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The quiz is not ready (it is pending or failed).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: conflict
+                  message: El cuestionario no está listo para recibir respuestas.
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+components:
+  parameters:
+    LessonId:
+      name: id
+      in: path
+      required: true
+      description: Lesson id.
+      schema:
+        type: string
+        format: uuid
+    QuizId:
+      name: id
+      in: path
+      required: true
+      description: Quiz id.
+      schema:
+        type: string
+        format: uuid
+  responses:
+    ValidationError:
+      description: |
+        The request is invalid (`validation_error`). `fields` maps each invalid field to a
+        Spanish message.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: validation_error
+              message: Hay datos inválidos en la solicitud.
+              fields:
+                title: El título debe tener entre 3 y 120 caracteres.
+    NotFound:
+      description: The resource does not exist (`not_found`). Unknown routes answer the same way.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: not_found
+              message: La lección no existe.
+    PayloadTooLarge:
+      description: The request body is larger than 64 KB. The code is `validation_error`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: validation_error
+              message: El cuerpo de la solicitud supera el límite de 64 KB.
+    RateLimited:
+      description: The client exceeded the quiz generation rate limit (`rate_limited`).
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: rate_limited
+              message: Alcanzaste el límite de generaciones por hora. Intenta de nuevo en 12 minutos.
+    InternalError:
+      description: Unexpected failure (`internal`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Health:
+      type: object
+      required: [status, llm]
+      properties:
+        status:
+          type: string
+          const: ok
+        llm:
+          type: string
+          description: Name of the configured quiz generator.
+          examples: ["ollama/qwen3.6:27b"]
+    LessonCreate:
+      type: object
+      required: [title, content]
+      properties:
+        title:
+          type: string
+          description: 3 to 120 characters after trimming.
+          minLength: 3
+          maxLength: 120
+        content:
+          type: string
+          description: 50 to 8000 characters after trimming.
+          minLength: 50
+          maxLength: 8000
+    Lesson:
+      type: object
+      required: [id, title, content, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    LessonSummary:
+      type: object
+      required: [id, title, created_at, quiz_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        quiz_count:
+          type: integer
+          minimum: 0
+          description: Number of quizzes of the lesson in any status.
+    LessonList:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/LessonSummary"
+        total:
+          type: integer
+          minimum: 0
+          description: Total number of lessons, independent of the page.
+    QuizCreate:
+      type: object
+      properties:
+        num_questions:
+          type: integer
+          minimum: 3
+          maximum: 10
+          default: 5
+    QuizStatus:
+      type: string
+      enum: [pending, ready, failed]
+    QuizSummary:
+      type: object
+      required: [id, status, model, question_count, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/QuizStatus"
+        model:
+          type: string
+          description: Model that generated the quiz; empty until the quiz is ready.
+        question_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+    QuizList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuizSummary"
+    QuizQuestion:
+      type: object
+      description: A question as shown to a learner. It never contains the answer or its explanation.
+      required: [id, position, prompt, options]
+      properties:
+        id:
+          type: string
+          format: uuid
+        position:
+          type: integer
+          minimum: 0
+        prompt:
+          type: string
+        options:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            type: string
+    Quiz:
+      type: object
+      required: [id, lesson_id, status, error, model, requested_questions, created_at, questions]
+      properties:
+        id:
+          type: string
+          format: uuid
+        lesson_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/QuizStatus"
+        error:
+          type: [string, "null"]
+          description: Spanish failure message; `null` unless the status is `failed`.
+        model:
+          type: string
+          description: Model that generated the quiz, e.g. `ollama/qwen3.6:27b`; empty until the quiz is ready.
+        requested_questions:
+          type: integer
+          minimum: 3
+          maximum: 10
+        created_at:
+          type: string
+          format: date-time
+        questions:
+          type: array
+          description: Empty unless the status is `ready`.
+          items:
+            $ref: "#/components/schemas/QuizQuestion"
+    AnswerInput:
+      type: object
+      required: [question_id, selected_index]
+      properties:
+        question_id:
+          type: string
+          format: uuid
+        selected_index:
+          type: integer
+          minimum: 0
+          maximum: 3
+    AttemptCreate:
+      type: object
+      required: [answers]
+      properties:
+        answers:
+          type: array
+          description: Exactly one answer per question of the quiz.
+          items:
+            $ref: "#/components/schemas/AnswerInput"
+    AttemptResult:
+      type: object
+      required: [question_id, prompt, selected_index, correct_index, is_correct, explanation]
+      properties:
+        question_id:
+          type: string
+          format: uuid
+        prompt:
+          type: string
+        selected_index:
+          type: integer
+          minimum: 0
+          maximum: 3
+        correct_index:
+          type: integer
+          minimum: 0
+          maximum: 3
+        is_correct:
+          type: boolean
+        explanation:
+          type: string
+    Attempt:
+      type: object
+      required: [id, quiz_id, score, total, created_at, results]
+      properties:
+        id:
+          type: string
+          format: uuid
+        quiz_id:
+          type: string
+          format: uuid
+        score:
+          type: integer
+          minimum: 0
+          description: Number of correct answers.
+        total:
+          type: integer
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        results:
+          type: array
+          description: One entry per question, in question order.
+          items:
+            $ref: "#/components/schemas/AttemptResult"
+    ErrorCode:
+      type: string
+      enum: [validation_error, not_found, conflict, rate_limited, internal]
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              $ref: "#/components/schemas/ErrorCode"
+            message:
+              type: string
+              description: Message for the user, in Spanish.
+            fields:
+              type: object
+              description: Spanish message per invalid field name. Present for validation errors.
+              additionalProperties:
+                type: string
