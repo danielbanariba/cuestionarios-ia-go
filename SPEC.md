@@ -113,8 +113,9 @@ Error         {"error": {"code": "validation_error|not_found|conflict|rate_limit
 ```
 
 `error` in Quiz is `null` unless failed. Timestamps are RFC 3339 UTC. Rate-limit key:
-client IP (`CF-Connecting-IP` header when present, else Gin's `ClientIP()`), only on
-quiz generation. Unknown routes → 404 Error shape. Request bodies over 64 KB → 413.
+client IP, only on quiz generation: the `CF-Connecting-IP` header when the direct peer
+is loopback or a private address (the local tunnel), else Gin's `ClientIP()`; from a
+public peer the header is ignored so a client cannot choose its own key. Unknown routes → 404 Error shape. Request bodies over 64 KB → 413.
 
 ## Config (env)
 
